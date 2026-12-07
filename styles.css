@@ -179,6 +179,26 @@ label {
   opacity: 0.45;
 }
 
+.dark-gap-fieldset {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.dark-gap-toggle {
+  font-weight: 500;
+}
+
+.dark-gap-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dark-gap-fields label:has(input:disabled) {
+  opacity: 0.5;
+}
+
 .planet-auth-row {
   flex-basis: 100%;
   display: flex;
@@ -310,6 +330,26 @@ button:disabled {
 
 .results-table tbody tr.active:hover {
   background: var(--color-row-hover);
+}
+
+.matched-time-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dark-gap-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--color-bg);
+  color: var(--color-accent);
+  font: 600 0.7rem "IBM Plex Mono", monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: help;
 }
 
 .imagery-actions {
@@ -489,7 +529,8 @@ h2 {
     min-height: 420px;
   }
 
-  .advanced-grid {
+  .advanced-grid,
+  .dark-gap-fields {
     grid-template-columns: 1fr;
   }
 }
