@@ -17,10 +17,13 @@ export function shortlistToCsv(shortlist) {
         "collection",
         "datetime",
         "platform",
+        "match_type",
         "matched_ais_lon",
         "matched_ais_lat",
         "matched_ais_timestamp",
-        "matched_time_delta_seconds"
+        "matched_time_delta_seconds",
+        "dark_gap_minutes",
+        "gap_uncertainty_meters"
     ];
 
     const header = columns.join(",");
@@ -45,7 +48,7 @@ function cleanFilenamePart(value, fallback = "item") {
     return out || fallback;
 }
 
-function toPositionFeature(role, lon, lat, timestamp, parentId) {
+function toPositionFeature(role, lon, lat, timestamp, parentId, extraProperties = null) {
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
         return null;
     }
@@ -59,7 +62,8 @@ function toPositionFeature(role, lon, lat, timestamp, parentId) {
         properties: {
             label: role,
             timestamp: timestamp || "",
-            parent_result_id: parentId || ""
+            parent_result_id: parentId || "",
+            ...(extraProperties || {})
         }
     };
 }
@@ -81,65 +85,105 @@ export function downloadCsv(shortlist, filename = "shortlist.csv") {
     triggerDownload(blob, filename);
 }
 
-export function downloadShipPositionGeoJson(row, filename) {
+export function buildShipPositionGeoJson(row) {
     const features = [];
 
-    const closestFeature = toPositionFeature(
-        "Nearest AIS position",
-        row?.matched_ais_lon,
-        row?.matched_ais_lat,
-        row?.matched_ais_timestamp,
-        row?.id
-    );
-    if (closestFeature) {
-        features.push(closestFeature);
-    }
+    if (row?.match_type === "dark_gap") {
+        const interpolatedFeature = toPositionFeature(
+            "Interpolated dark-gap position",
+            row?.matched_ais_lon,
+            row?.matched_ais_lat,
+            row?.matched_ais_timestamp,
+            row?.id,
+            {
+                match_type: "dark_gap",
+                dark_gap_minutes: row?.dark_gap_minutes ?? null,
+                gap_uncertainty_meters: row?.gap_uncertainty_meters ?? null
+            }
+        );
+        if (interpolatedFeature) {
+            features.push(interpolatedFeature);
+        }
 
-    const targetMs = toTimeMs(row?.matched_target_timestamp) ?? toTimeMs(row?.datetime) ?? toTimeMs(row?.matched_ais_timestamp);
-    const prevMs = toTimeMs(row?.matched_ais_prev_timestamp);
-    const nextMs = toTimeMs(row?.matched_ais_next_timestamp);
+        const gapStartFeature = toPositionFeature(
+            "Gap start AIS position",
+            row?.matched_ais_prev_lon,
+            row?.matched_ais_prev_lat,
+            row?.matched_ais_prev_timestamp,
+            row?.id
+        );
+        if (gapStartFeature) {
+            features.push(gapStartFeature);
+        }
 
-    let adjacent = null;
-    if (targetMs != null && prevMs != null && nextMs != null) {
-        adjacent = Math.abs(prevMs - targetMs) <= Math.abs(nextMs - targetMs)
-            ? {
+        const gapEndFeature = toPositionFeature(
+            "Gap end AIS position",
+            row?.matched_ais_next_lon,
+            row?.matched_ais_next_lat,
+            row?.matched_ais_next_timestamp,
+            row?.id
+        );
+        if (gapEndFeature) {
+            features.push(gapEndFeature);
+        }
+    } else {
+        const closestFeature = toPositionFeature(
+            "Nearest AIS position",
+            row?.matched_ais_lon,
+            row?.matched_ais_lat,
+            row?.matched_ais_timestamp,
+            row?.id
+        );
+        if (closestFeature) {
+            features.push(closestFeature);
+        }
+
+        const targetMs = toTimeMs(row?.matched_target_timestamp) ?? toTimeMs(row?.datetime) ?? toTimeMs(row?.matched_ais_timestamp);
+        const prevMs = toTimeMs(row?.matched_ais_prev_timestamp);
+        const nextMs = toTimeMs(row?.matched_ais_next_timestamp);
+
+        let adjacent = null;
+        if (targetMs != null && prevMs != null && nextMs != null) {
+            adjacent = Math.abs(prevMs - targetMs) <= Math.abs(nextMs - targetMs)
+                ? {
+                    label: "Adjacent AIS position (previous)",
+                    lon: row?.matched_ais_prev_lon,
+                    lat: row?.matched_ais_prev_lat,
+                    timestamp: row?.matched_ais_prev_timestamp
+                }
+                : {
+                    label: "Adjacent AIS position (next)",
+                    lon: row?.matched_ais_next_lon,
+                    lat: row?.matched_ais_next_lat,
+                    timestamp: row?.matched_ais_next_timestamp
+                };
+        } else if (prevMs != null) {
+            adjacent = {
                 label: "Adjacent AIS position (previous)",
                 lon: row?.matched_ais_prev_lon,
                 lat: row?.matched_ais_prev_lat,
                 timestamp: row?.matched_ais_prev_timestamp
-            }
-            : {
+            };
+        } else if (nextMs != null) {
+            adjacent = {
                 label: "Adjacent AIS position (next)",
                 lon: row?.matched_ais_next_lon,
                 lat: row?.matched_ais_next_lat,
                 timestamp: row?.matched_ais_next_timestamp
             };
-    } else if (prevMs != null) {
-        adjacent = {
-            label: "Adjacent AIS position (previous)",
-            lon: row?.matched_ais_prev_lon,
-            lat: row?.matched_ais_prev_lat,
-            timestamp: row?.matched_ais_prev_timestamp
-        };
-    } else if (nextMs != null) {
-        adjacent = {
-            label: "Adjacent AIS position (next)",
-            lon: row?.matched_ais_next_lon,
-            lat: row?.matched_ais_next_lat,
-            timestamp: row?.matched_ais_next_timestamp
-        };
-    }
+        }
 
-    if (adjacent) {
-        const adjacentFeature = toPositionFeature(
-            adjacent.label,
-            adjacent.lon,
-            adjacent.lat,
-            adjacent.timestamp,
-            row?.id
-        );
-        if (adjacentFeature) {
-            features.push(adjacentFeature);
+        if (adjacent) {
+            const adjacentFeature = toPositionFeature(
+                adjacent.label,
+                adjacent.lon,
+                adjacent.lat,
+                adjacent.timestamp,
+                row?.id
+            );
+            if (adjacentFeature) {
+                features.push(adjacentFeature);
+            }
         }
     }
 
@@ -147,10 +191,14 @@ export function downloadShipPositionGeoJson(row, filename) {
         throw new Error("No AIS position points available for this result.");
     }
 
-    const geojson = {
+    return {
         type: "FeatureCollection",
         features
     };
+}
+
+export function downloadShipPositionGeoJson(row, filename) {
+    const geojson = buildShipPositionGeoJson(row);
 
     const safeId = cleanFilenamePart(row?.id, "result");
     const outName = filename || `ship-position-${safeId}.geojson`;

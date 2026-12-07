@@ -141,6 +141,28 @@
               Max candidate items
               <input id="maxItems" type="number" value="1200" min="1" step="1" required />
             </label>
+
+            <fieldset class="collection-fieldset dark-gap-fieldset span-2">
+              <legend>AIS dark-gap matching</legend>
+              <label class="checkbox-label dark-gap-toggle">
+                <input id="matchDarkGaps" type="checkbox" />
+                Match across AIS dark gaps
+              </label>
+              <div class="dark-gap-fields">
+                <label>
+                  Min gap (minutes)
+                  <input id="darkGapMinMinutes" type="number" value="120" min="1" step="1" disabled />
+                </label>
+                <label>
+                  Max gap (hours)
+                  <input id="darkGapMaxHours" type="number" value="48" min="1" step="1" disabled />
+                </label>
+                <label>
+                  Max speed (knots)
+                  <input id="darkGapMaxSpeedKnots" type="number" value="15" min="0" step="0.5" disabled />
+                </label>
+              </div>
+            </fieldset>
           </div>
         </details>
 

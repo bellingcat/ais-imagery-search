@@ -57,6 +57,13 @@ const planetCheckboxes = {
 };
 const PLANET_DEFAULT_CHECKED = { planetscope: true, skysat: true, pelican: false };
 
+const matchDarkGapsCheckbox = document.getElementById("matchDarkGaps");
+const darkGapInputs = [
+    document.getElementById("darkGapMinMinutes"),
+    document.getElementById("darkGapMaxHours"),
+    document.getElementById("darkGapMaxSpeedKnots")
+].filter(Boolean);
+
 const map = createMap("map");
 
 const COLLECTION_PALETTE = [
@@ -293,6 +300,39 @@ function renderLegend(colorMap) {
     }
 }
 
+function formatDarkGapDuration(minutes) {
+    if (!Number.isFinite(minutes) || minutes < 0) {
+        return "";
+    }
+    const totalMinutes = Math.round(minutes);
+    const hours = Math.floor(totalMinutes / 60);
+    const remMinutes = totalMinutes % 60;
+    if (hours > 0 && remMinutes > 0) {
+        return `${hours}h ${remMinutes}m`;
+    }
+    if (hours > 0) {
+        return `${hours}h`;
+    }
+    return `${remMinutes}m`;
+}
+
+function formatDarkGapTooltip(row) {
+    const durationText = formatDarkGapDuration(row?.dark_gap_minutes);
+    const uncertaintyKm = Number.isFinite(row?.gap_uncertainty_meters)
+        ? (row.gap_uncertainty_meters / 1000).toFixed(1)
+        : null;
+    const parts = [];
+    if (durationText) {
+        parts.push(`Interpolated across ${durationText} AIS dark gap`);
+    } else {
+        parts.push("Interpolated across AIS dark gap");
+    }
+    if (uncertaintyKm !== null) {
+        parts.push(`(±${uncertaintyKm} km uncertainty)`);
+    }
+    return parts.join(" ");
+}
+
 function buildResultRows(candidates, shortlist) {
     const shortlistById = new Map(shortlist.map((row) => [String(row.id), row]));
 
@@ -305,6 +345,7 @@ function buildResultRows(candidates, shortlist) {
             collection: String(feature.collection || ""),
             datetime: featureDateTime(feature),
             platform: String(feature?.properties?.platform || ""),
+            match_type: match?.match_type || "direct",
             matched_ais_lon: match?.matched_ais_lon,
             matched_ais_lat: match?.matched_ais_lat,
             matched_ais_timestamp: match?.matched_ais_timestamp || "",
@@ -315,6 +356,8 @@ function buildResultRows(candidates, shortlist) {
             matched_ais_next_lon: match?.matched_ais_next_lon,
             matched_ais_next_lat: match?.matched_ais_next_lat,
             matched_ais_next_timestamp: match?.matched_ais_next_timestamp || "",
+            dark_gap_minutes: match?.dark_gap_minutes ?? null,
+            gap_uncertainty_meters: match?.gap_uncertainty_meters ?? null,
             imagery_url: pickImageryUrl(feature),
             copernicus_browser_url: "",
             matched: Boolean(match)
@@ -406,14 +449,26 @@ function renderResultsTable(rows) {
 
         const formattedDatetime = formatDisplayTimestamp(row.datetime);
         const formattedMatchedTime = formatDisplayTimestamp(row.matched_ais_timestamp);
+        const isDarkGap = row.match_type === "dark_gap";
+        const matchedTimeCell = isDarkGap
+            ? `
+                <span class="matched-time-cell">
+                    <span>${formattedMatchedTime || "-"}</span>
+                    <span class="dark-gap-badge" title="${formatDarkGapTooltip(row)}">Dark gap</span>
+                </span>
+            `
+            : (formattedMatchedTime || "-");
 
         const hasClosestPosition = Number.isFinite(row.matched_ais_lon) && Number.isFinite(row.matched_ais_lat);
+        const shipPositionTitle = isDarkGap
+            ? "Download interpolated and gap endpoint ship positions"
+            : "Download matched ship position";
         const shipPositionCell = `
             <button
                 type="button"
                 class="ship-pos-btn icon-action-btn icon-ship"
-                aria-label="Download matched ship position"
-                title="Download matched ship position"
+                aria-label="${shipPositionTitle}"
+                title="${shipPositionTitle}"
                 ${hasClosestPosition ? "" : "disabled"}
             >
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -473,7 +528,7 @@ function renderResultsTable(rows) {
         tr.innerHTML = `
             <td>${row.platform || ""}</td>
             <td>${formattedDatetime || ""}</td>
-            <td>${formattedMatchedTime || "-"}</td>
+            <td>${matchedTimeCell}</td>
             <td>${shipPositionCell}</td>
             <td>${imageryCell}</td>
         `;
@@ -631,6 +686,20 @@ function readSettings() {
             document.getElementById("spatialBufferMeters").value,
             DEFAULTS.spatialBufferMeters
         ),
+        matchDarkGaps: Boolean(matchDarkGapsCheckbox?.checked),
+        darkGapMinMinutes: toFiniteNumber(
+            document.getElementById("darkGapMinMinutes")?.value,
+            DEFAULTS.darkGapMinMinutes
+        ),
+        darkGapMaxHours: toFiniteNumber(
+            document.getElementById("darkGapMaxHours")?.value,
+            DEFAULTS.darkGapMaxHours
+        ),
+        darkGapMaxSpeedKnots: toFiniteNumber(
+            document.getElementById("darkGapMaxSpeedKnots")?.value,
+            DEFAULTS.darkGapMaxSpeedKnots
+        ),
+        darkGapMaxBufferMeters: DEFAULTS.darkGapMaxBufferMeters,
         timeoutSeconds: toFiniteNumber(document.getElementById("timeoutSeconds").value, DEFAULTS.timeoutSeconds),
         chunkDays: toFiniteNumber(document.getElementById("chunkDays").value, DEFAULTS.chunkDays),
         maxQueryPoints: Math.max(
@@ -646,6 +715,15 @@ function readSettings() {
 
     assert(settings.timeoutSeconds > 0, "Timeout must be > 0.");
     assert(settings.chunkDays >= 1, "Chunk days must be >= 1.");
+    if (settings.matchDarkGaps) {
+        assert(settings.darkGapMinMinutes > 0, "Dark-gap minimum duration must be > 0 minutes.");
+        assert(settings.darkGapMaxHours > 0, "Dark-gap maximum duration must be > 0 hours.");
+        assert(
+            settings.darkGapMinMinutes <= settings.darkGapMaxHours * 60,
+            "Dark-gap minimum minutes cannot exceed maximum hours."
+        );
+        assert(settings.darkGapMaxSpeedKnots >= 0, "Dark-gap max speed must be >= 0 knots.");
+    }
 
     return settings;
 }
@@ -734,6 +812,11 @@ async function runMatching() {
             points: state.points,
             temporalBufferMinutes: settings.temporalBufferMinutes,
             spatialBufferMeters: settings.spatialBufferMeters,
+            matchDarkGaps: settings.matchDarkGaps,
+            darkGapMinMinutes: settings.darkGapMinMinutes,
+            darkGapMaxHours: settings.darkGapMaxHours,
+            darkGapMaxSpeedKnots: settings.darkGapMaxSpeedKnots,
+            darkGapMaxBufferMeters: settings.darkGapMaxBufferMeters,
             onProgress: ({ currentFeature, totalFeatures, shortlistCount }) => {
                 setProgress(`Shortlist: feature ${currentFeature}/${totalFeatures}, matched ${shortlistCount}`);
                 metricShortlist.textContent = String(shortlistCount);
@@ -832,3 +915,15 @@ planetTokenClearBtn.addEventListener("click", () => {
 });
 
 updatePlanetUi({ applyDefaults: true });
+
+function updateDarkGapUi() {
+    const enabled = Boolean(matchDarkGapsCheckbox?.checked);
+    for (const input of darkGapInputs) {
+        input.disabled = !enabled;
+    }
+}
+
+if (matchDarkGapsCheckbox) {
+    matchDarkGapsCheckbox.addEventListener("change", updateDarkGapUi);
+}
+updateDarkGapUi();
